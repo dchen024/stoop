@@ -1,26 +1,36 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
 import { buildingIdFromPath, externalReferrerHost, recordEvent } from "@/lib/analytics/server";
+import { categorySlug } from "@/lib/category-path";
 
 // Refresh the Supabase session cookie on every request so Server Components see a valid user,
 // and record page views server-side (so ad blockers don't hide them).
 export async function middleware(request: NextRequest, event: NextFetchEvent) {
-  let response = NextResponse.next({ request });
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
-    {
-      cookies: {
-        getAll: () => request.cookies.getAll(),
-        setAll: (list) => {
-          list.forEach(({ name, value }) => request.cookies.set(name, value));
-          response = NextResponse.next({ request });
-          list.forEach(({ name, value, options }) => response.cookies.set(name, value, options));
+  const rewriteTo = buildingIssueRewrite(request);
+  const pass = () => (rewriteTo ? NextResponse.rewrite(rewriteTo, { request }) : NextResponse.next({ request }));
+  let response = pass();
+
+  // Logged-out visitors (and every crawler) have no Supabase auth cookie, so there is no
+  // session to refresh: skip the round trip to Supabase Auth.
+  let userId: string | null = null;
+  if (request.cookies.getAll().some((c) => c.name.startsWith("sb-") && c.name.includes("-auth-token"))) {
+    const supabase = createServerClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+      {
+        cookies: {
+          getAll: () => request.cookies.getAll(),
+          setAll: (list) => {
+            list.forEach(({ name, value }) => request.cookies.set(name, value));
+            response = pass();
+            list.forEach(({ name, value, options }) => response.cookies.set(name, value, options));
+          },
         },
       },
-    },
-  );
-  const { data } = await supabase.auth.getUser();
+    );
+    const { data } = await supabase.auth.getUser();
+    userId = data.user?.id ?? null;
+  }
 
   if (isPageView(request)) {
     const path = request.nextUrl.pathname;
@@ -32,7 +42,7 @@ export async function middleware(request: NextRequest, event: NextFetchEvent) {
           name: "page_view",
           path,
           buildingId: buildingIdFromPath(path),
-          userId: data.user?.id ?? null,
+          userId,
           utm: { source: q.get("utm_source"), medium: q.get("utm_medium"), campaign: q.get("utm_campaign") },
         },
         externalReferrerHost(request.headers, request.nextUrl.hostname),
@@ -40,6 +50,20 @@ export async function middleware(request: NextRequest, event: NextFetchEvent) {
     );
   }
   return response;
+}
+
+// /building/:id?c=<category> -> /building/:id/issue/<slug>, so the filtered view is a
+// cacheable route (see lib/category-path.ts). The browser keeps the ?c= URL.
+function buildingIssueRewrite(request: NextRequest): URL | null {
+  const c = request.nextUrl.searchParams.get("c");
+  const m = /^\/building\/(\d{1,12})\/?$/.exec(request.nextUrl.pathname);
+  if (!c || !m) return null;
+  const slug = categorySlug(c);
+  if (!slug) return null;
+  const url = request.nextUrl.clone();
+  url.pathname = `/building/${m[1]}/issue/${slug}`;
+  url.search = "";
+  return url;
 }
 
 // A full page load (not a prefetch, API call or auth redirect). Navigation inside the

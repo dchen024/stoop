@@ -5,6 +5,11 @@ import { currentSeason, titleCase } from "@/lib/format";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 export const alt = "Housing complaints at this building, from NYC's official records";
+// Cache each card for an hour instead of rendering an image on every request.
+export const revalidate = 3600;
+export function generateStaticParams() {
+  return [];
+}
 
 async function get<T>(path: string): Promise<T | null> {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
