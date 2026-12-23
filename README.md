@@ -36,6 +36,7 @@ NYC Open Data (HPD complaints, daily)        HPD building registry
           → upsert complaints (only newer city updates)
           → refresh building_stats (changed buildings) → triggers fan out alerts
           → save position
+          (homepage totals: internal.building_category_totals, rebuilt after a sync writes)
                                   │
               Postgres (RLS on every table) ── Realtime ──► Next.js on Vercel
                                                             (Auth: magic link + guest)

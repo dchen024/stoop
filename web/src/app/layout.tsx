@@ -34,7 +34,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         </div>
         <header className="border-b border-stone-200 dark:border-stone-800">
           <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-3">
-            <Link href="/" className="flex items-center gap-2 text-xl font-bold tracking-tight">
+            <Link href="/" prefetch={false} className="flex items-center gap-2 text-xl font-bold tracking-tight">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src="/icon.svg" alt="" width={28} height={28} className="h-7 w-7" />
               <span className="text-orange-700 dark:text-orange-400">Stoop</span>

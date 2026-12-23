@@ -2,11 +2,12 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
 import { buildingIdFromPath, externalReferrerHost, recordEvent } from "@/lib/analytics/server";
 import { categorySlug } from "@/lib/category-path";
+import { homeRoute } from "@/lib/home-path";
 
 // Refresh the Supabase session cookie on every request so Server Components see a valid user,
 // and record page views server-side (so ad blockers don't hide them).
 export async function middleware(request: NextRequest, event: NextFetchEvent) {
-  const rewriteTo = buildingIssueRewrite(request);
+  const rewriteTo = buildingIssueRewrite(request) ?? homeRewrite(request);
   const pass = () => (rewriteTo ? NextResponse.rewrite(rewriteTo, { request }) : NextResponse.next({ request }));
   let response = pass();
 
@@ -62,6 +63,17 @@ function buildingIssueRewrite(request: NextRequest): URL | null {
   if (!slug) return null;
   const url = request.nextUrl.clone();
   url.pathname = `/building/${m[1]}/issue/${slug}`;
+  url.search = "";
+  return url;
+}
+
+// /?c=<category>&open=0&sort=<sort> -> /explore/…, for the same reason (see lib/home-path.ts).
+function homeRewrite(request: NextRequest): URL | null {
+  if (request.nextUrl.pathname !== "/") return null;
+  const route = homeRoute(request.nextUrl.searchParams);
+  if (!route) return null;
+  const url = request.nextUrl.clone();
+  url.pathname = route;
   url.search = "";
   return url;
 }
