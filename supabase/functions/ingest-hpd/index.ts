@@ -17,6 +17,7 @@
 // failures, and a queue that has stopped draining.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import * as Sentry from "npm:@sentry/deno@11.9.0";
+import { callDb, describeDbError } from "./retry.ts";
 
 const SOURCE = "https://data.cityofnewyork.us/resource/ygpa-z7cr.json";
 const REGISTRY = "https://data.cityofnewyork.us/resource/kj4p-ruqc.json"; // HPD Buildings Subject to HPD Jurisdiction
@@ -24,6 +25,7 @@ const SEASON_START = "2026-10-01T00:00:00";
 const PAGE = 2000;
 const PAGE_BUDGET_MS = 95_000; // don't start a page after this; the run ends "partial" and the next one continues
 const HARD_DEADLINE_MS = 135_000; // edge functions are cut off at 150 s wall clock
+const FINISH_DEADLINE_MS = 145_000; // recording how the run ended may use some of the rest
 const RETRY_DELAYS_MS = [2_000, 5_000];
 
 type Cursor = { updatedAt: string; rowId: string | null };
@@ -87,6 +89,7 @@ async function sync(): Promise<Outcome> {
 
   const started = Date.now();
   const left = () => HARD_DEADLINE_MS - (Date.now() - started);
+  const finishLeft = () => FINISH_DEADLINE_MS - (Date.now() - started);
   const totals = { fetched: 0, queuedBatches: 0 }; // rows are written by drain_hpd_queue()
   let cursor: Cursor = { updatedAt: socrataTime(run.watermark_from), rowId: run.cursor_row_id };
   let caughtUp = false;
@@ -106,8 +109,13 @@ async function sync(): Promise<Outcome> {
         break;
       }
 
-      const { data, error } = await db.rpc("enqueue_hpd_page", { p_run_id: run.run_id, p_rows: rows });
-      if (error) throw new Error(error.message);
+      // Safe to repeat: the database recognizes a page it already saved.
+      const saved = await callDb(
+        (signal) => db.rpc("enqueue_hpd_page", { p_run_id: run.run_id, p_rows: rows }).abortSignal(signal),
+        left,
+      );
+      if (saved.error) throw new Error(describeDbError("Saving a page failed", saved));
+      const data = saved.data;
       totals.fetched += data.fetched;
       totals.queuedBatches += data.queued_batches;
 
@@ -125,7 +133,7 @@ async function sync(): Promise<Outcome> {
       status: caughtUp ? "succeeded" : "partial",
       rowsRemaining: remaining,
       ...registry,
-    });
+    }, finishLeft);
     await reportQueue(db, run.run_id);
     return {
       res: Response.json({ run_id: run.run_id, caught_up: caughtUp, rows_remaining: remaining, ...totals, ...registry }),
@@ -136,7 +144,7 @@ async function sync(): Promise<Outcome> {
     const message = (e instanceof Error ? e.message : String(e)).slice(0, 500);
     const upstream = e instanceof UpstreamError;
     const status = upstream ? "upstream_down" : "failed";
-    await finish(db, run.run_id, { status, error: message });
+    await finish(db, run.run_id, { status, error: message }, finishLeft);
     await reportQueue(db, run.run_id);
     return {
       res: Response.json({ run_id: run.run_id, status, error: message, ...totals }, { status: 500 }),
@@ -236,16 +244,18 @@ async function finish(db: any, runId: number, f: {
   rowsRemaining?: number | null;
   enriched?: number | null;
   registryError?: string | null;
-}) {
-  const { error } = await db.rpc("finish_ingest_run", {
-    p_run_id: runId,
-    p_status: f.status,
-    p_error: f.error ?? null,
-    p_rows_remaining: f.rowsRemaining ?? null,
-    p_enriched: f.enriched ?? null,
-    p_registry_error: f.registryError ?? null,
-  });
-  if (error) console.error(`finish_ingest_run(${runId}) failed: ${error.message}`);
+}, left: () => number) {
+  // Safe to repeat: it only changes a run that is still "running".
+  const r = await callDb((signal) =>
+    db.rpc("finish_ingest_run", {
+      p_run_id: runId,
+      p_status: f.status,
+      p_error: f.error ?? null,
+      p_rows_remaining: f.rowsRemaining ?? null,
+      p_enriched: f.enriched ?? null,
+      p_registry_error: f.registryError ?? null,
+    }).abortSignal(signal), left);
+  if (r.error) console.error(describeDbError(`finish_ingest_run(${runId}) failed`, r));
 }
 
 // The complaint feed omits BIN (and sometimes BBL) for some buildings; HPD's building
